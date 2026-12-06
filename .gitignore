@@ -1,0 +1,12 @@
+# Build output
+build/
+
+# Local only: reference recordings and screenshots of another app, our own screen captures,
+# rejected logo drafts and working notes.
+reference/
+shots/
+logos/
+PROGRESS.md
+LOOP_PROMPT.md
+
+.DS_Store

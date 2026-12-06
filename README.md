@@ -1,0 +1,52 @@
+# NotchPlayer
+
+An Apple Music player that lives in the MacBook notch, with a matching player on the lock screen.
+
+- **In the notch:** a small pill shows the album art and a live waveform while music plays. Hover
+  and it swells; click and it opens into a full player with the title, a progress bar, and buttons for
+  favourite, previous, play/pause, next and audio output. It closes when the pointer leaves.
+- **Audio outputs:** the output button lists every device, the current one first. Tap a row to
+  switch, drag the selected row to set the volume.
+- **On the lock screen:** a Liquid Glass card with the same controls, always showing the last track
+  played.
+- **Liquid Glass** on macOS 26 and later, with a blur on older systems.
+
+Click the artwork to open Music. Right-click the notch for glass options and Quit.
+
+## Requirements
+
+- A Mac with Apple Silicon and a notch, macOS 14 or later (Liquid Glass needs macOS 26).
+- Apple Music. Other players are ignored.
+
+## Build
+
+```sh
+./build.sh
+open build/NotchPlayer.app
+```
+
+`build.sh` builds with plain `swiftc`, no Xcode needed. If `/Applications/NotchPlayer.app` exists, it
+also replaces that copy.
+
+## How it works
+
+- **Now playing:** macOS 15.4 and later only answer now-playing requests from Apple's own apps, so
+  NotchPlayer embeds a small background helper, `NotchMRHelper`, whose bundle ID starts with
+  `com.apple.`. It reads the private MediaRemote framework and sends play/pause/next/previous. The
+  app and helper talk over distributed notifications. When Music is paused while another app plays,
+  the app reads Music directly with AppleScript.
+- **The notch:** a borderless panel above the menu bar. Every part of it animates from one frame
+  value, so the shape, artwork and waveform move together.
+- **The lock screen:** a window in a private SkyLight space, shown on `com.apple.screenIsLocked`
+  and hidden on unlock.
+- **The waveform:** listens to Music's audio output (macOS asks for permission). Nothing is recorded.
+- **Favourite:** sets Music's favourite flag with AppleScript (macOS asks for permission the first
+  time).
+
+This uses private macOS APIs, so a future macOS update may break it.
+
+## Debug flags
+
+- `--preview-lock` shows the lock-screen card on the desktop.
+- `--glass-lab` opens a window for tuning the glass.
+- `./snap.sh` asks the running app to render its views into `shots/`.
