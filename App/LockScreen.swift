@@ -74,16 +74,51 @@ final class LockScreenController {
         // While hidden (alpha 0) the card must not swallow clicks on the desktop.
         window.ignoresMouseEvents = !visible
         if !on { LockUI.shared.showOutputs = false }   // next lock starts with the list closed
+        watch?.invalidate(); watch = nil
         if visible {
             window.orderFrontRegardless()
             // Ordering front can re-home the window to the current space: put it back in the
             // lock-screen space every time.
             if !preview { SkyLightOperator.shared.delegate(window) }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.diagnose() }
+            if !preview { watchForUnlock() }
         }
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.35
             window.animator().alphaValue = visible ? 1 : 0
+        }
+    }
+
+    // MARK: Unlock watchdog
+    //
+    // The lock and unlock notices can go missing or arrive out of order when the Mac is locked and
+    // unlocked quickly, which left the card on the desktop (user, 2026-12-11). So while the card is
+    // up, check the session's own lock flag every second and hide the card once the screen is
+    // unlocked. The flag only exists while locked, so it's trusted only once it has been seen set:
+    // during this lock, or (remembered) during an earlier one. If this macOS never sets it, the
+    // watchdog never acts and the notices alone decide, as before.
+
+    private var watch: Timer?
+    private static let flagSeenKey = "lockFlagSeen"
+
+    /// macOS puts CGSSessionScreenIsLocked = 1 in the session dictionary while the screen is locked.
+    private static var sessionLocked: Bool {
+        (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
+    }
+
+    private func watchForUnlock() {
+        var sawLocked = false
+        let started = Date()
+        watch = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            let d = UserDefaults.standard
+            if Self.sessionLocked {
+                sawLocked = true
+                if !d.bool(forKey: Self.flagSeenKey) { d.set(true, forKey: Self.flagSeenKey) }
+            } else if sawLocked || (d.bool(forKey: Self.flagSeenKey) && Date().timeIntervalSince(started) > 3) {
+                NSLog("NotchPlayer: the screen is unlocked but no unlock notice came: hiding the lock card")
+                self.show(false)
+            }
         }
     }
 }
