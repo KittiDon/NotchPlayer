@@ -27,7 +27,9 @@ open build/NotchPlayer.app
 ```
 
 `build.sh` builds with plain `swiftc`, no Xcode needed. If `/Applications/NotchPlayer.app` exists, it
-also replaces that copy.
+also replaces that copy. If this Mac has a code-signing certificate named "KittiDon Local Signing", it
+signs with it, so the permissions macOS asks for (audio for the waveform, Automation for the star)
+survive rebuilds; otherwise it signs ad-hoc and macOS asks again after every build.
 
 ## How it works
 

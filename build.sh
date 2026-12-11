@@ -36,7 +36,12 @@ cat > "$APP/Contents/Info.plist" <<P
 <key>NSAppleEventsUsageDescription</key><string>NotchPlayer uses this to favourite the current Apple Music track.</string>
 </dict></plist>
 P
-codesign -f -s - -i dev.notchplayer.app "$APP"
+# Sign with the "KittiDon Local Signing" certificate when this Mac has one, so macOS keeps NotchPlayer's
+# permissions across rebuilds: an ad-hoc signature changes with every build. Without it, sign ad-hoc.
+SIGN="-"
+security find-identity -p codesigning 2>/dev/null | grep -q '"KittiDon Local Signing"' && SIGN="KittiDon Local Signing"
+# The helper inside stays ad-hoc: it needs no permissions.
+codesign -f -s "$SIGN" -i dev.notchplayer.app "$APP"
 echo "Built $APP"
 
 # Keep the installed copy in /Applications up to date (if installed).
