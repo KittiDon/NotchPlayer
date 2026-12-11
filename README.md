@@ -7,8 +7,9 @@ An Apple Music player that lives in the MacBook notch, with a matching player on
   favourite, previous, play/pause, next and audio output. It closes when the pointer leaves.
 - **Audio outputs:** the output button lists every device, the current one first. Tap a row to
   switch, drag the selected row to set the volume.
-- **On the lock screen:** a Liquid Glass card with the same controls, always showing the last track
-  played.
+- **On the lock screen:** a Liquid Glass card, always showing the last track played. Like the iPhone's,
+  it has a favourite star at the left of the controls and an audio output button at the right, which
+  opens the outputs list right on the card.
 - **Liquid Glass** on macOS 26 and later, with a blur on older systems.
 
 Click the artwork to open Music. Right-click the notch for glass options and Quit.

@@ -1,4 +1,5 @@
 import AppKit
+import CoreAudio
 import SwiftUI
 
 /// Player shown on the lock screen. Its window lives in a private SkyLight space
@@ -12,6 +13,16 @@ final class LockScreenController {
     static let bottomOffset: CGFloat = 196
     /// Room around the card for its soft shadow (the window is this much bigger on each side).
     static let margin: CGFloat = 36
+
+    // The outputs list the card opens under its controls. The card's bottom stays put and it grows
+    // upwards, so the window is tall enough for the list from the start (the empty part is clear).
+    static let outsTop: CGFloat = 8, outsHeader: CGFloat = 30, rowH: CGFloat = 29.5, rowGap: CGFloat = 9
+    static let maxRows = 6
+    static func outputsHeight(rows: Int) -> CGFloat {
+        let n = CGFloat(min(max(1, rows), maxRows))
+        return outsTop + 1 + outsHeader + n * rowH + (n - 1) * rowGap + 4
+    }
+    static var windowHeight: CGFloat { size.height + outputsHeight(rows: maxRows) + 2 * margin }
 
     init(preview: Bool) { self.preview = preview }
 
@@ -38,6 +49,12 @@ final class LockScreenController {
         dnc.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in self?.show(true) }
         dnc.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in self?.show(false) }
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in self?.place() }
+        // Debug hook, like the notch's: `lock-outputs` opens or closes the card's outputs list.
+        dnc.addObserver(forName: .init("com.notchplayer.debug"), object: nil, queue: .main) { n in
+            guard n.object as? String == "lock-outputs" else { return }
+            AudioOutputs.shared.refresh()
+            withAnimation(Spec.outputsSpring) { LockUI.shared.showOutputs.toggle() }
+        }
         if preview { show(true) }
     }
 
@@ -47,7 +64,7 @@ final class LockScreenController {
         // Centred, low on the screen, just above the account picture and "Touch ID or Enter Password".
         let m = Self.margin
         window.setFrame(NSRect(x: f.midX - Self.size.width / 2 - m, y: f.minY + Self.bottomOffset - m,
-                               width: Self.size.width + 2 * m, height: Self.size.height + 2 * m), display: true)
+                               width: Self.size.width + 2 * m, height: Self.windowHeight), display: true)
     }
 
     private func show(_ on: Bool) {
@@ -56,6 +73,7 @@ final class LockScreenController {
         NSLog("NotchPlayer: screen %@ → lock card %@", on ? "locked" : "unlocked", visible ? "shown" : "hidden")
         // While hidden (alpha 0) the card must not swallow clicks on the desktop.
         window.ignoresMouseEvents = !visible
+        if !on { LockUI.shared.showOutputs = false }   // next lock starts with the list closed
         if visible {
             window.orderFrontRegardless()
             // Ordering front can re-home the window to the current space: put it back in the
@@ -90,14 +108,48 @@ extension LockScreenController {
     }
 }
 
+/// Lock-card state that outlives the view: the controller closes the outputs list on unlock.
+final class LockUI: ObservableObject {
+    static let shared = LockUI()
+    @Published var showOutputs = false
+}
+
 /// Frosted card measured from the reference lock-screen recording (≈1.285 px per pt):
-/// 330×167 pt, 20 pt corners, sitting ~124 pt above the bottom of the screen.
+/// 330×167 pt, 20 pt corners, sitting ~124 pt above the bottom of the screen. Like the iPhone's,
+/// it has a favourite star at the left of the controls and an audio output button at the right,
+/// which opens the outputs list under the controls.
 struct LockScreenPlayer: View {
-    @EnvironmentObject var media: MediaModel
+    @ObservedObject var ui = LockUI.shared
+    @ObservedObject var outputs = AudioOutputs.shared
     var snapshot = false
 
     var body: some View {
+        let extra = ui.showOutputs ? LockScreenController.outputsHeight(rows: outputs.devices.count) : 0
+        let card = LockCard(extra: extra, snapshot: snapshot)
+        // In the window the card sits at the bottom, so it grows upwards when the list opens.
+        if snapshot { card } else { card.frame(maxHeight: .infinity, alignment: .bottom) }
+    }
+}
+
+/// The card itself. `extra` (the outputs list's height) is animated frame by frame, so the glass,
+/// which takes its shape from its size, grows with the card instead of jumping to the end size.
+struct LockCard: View, Animatable {
+    var extra: CGFloat
+    var snapshot: Bool
+    var animatableData: CGFloat { get { extra } set { extra = newValue } }
+    @EnvironmentObject var media: MediaModel
+    @ObservedObject var ui = LockUI.shared
+    @ObservedObject var outputs = AudioOutputs.shared
+
+    /// The iPhone shows AirPlay's symbol while the Mac's own speakers play, else the device's own.
+    private var outputSymbol: String {
+        guard let d = outputs.current, d.transport != kAudioDeviceTransportTypeBuiltIn else { return "airplayaudio" }
+        return d.symbol
+    }
+
+    var body: some View {
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        let dim = Color.white.opacity(0.7)
         VStack(spacing: 0) {
             HStack(alignment: .center, spacing: 13) {
                 MorphSwap(key: media.trackID, alignment: .center) { ArtworkView(image: media.artwork, corner: 12) }
@@ -116,17 +168,38 @@ struct LockScreenPlayer: View {
                     .padding(.trailing, 8)
             }
             ProgressBar(fill: .white.opacity(0.85), showRemaining: false).padding(.top, 14)
-            HStack(spacing: 38) {
-                ControlButton(symbol: "backward.fill", size: 17, color: .white.opacity(0.85)) { media.send("prev") }
-                ControlButton(symbol: media.isPlaying ? "pause.fill" : "play.fill", size: 24, color: .white.opacity(0.85)) { media.send("toggle") }
-                ControlButton(symbol: "forward.fill", size: 17, color: .white.opacity(0.85)) { media.send("next") }
+            ZStack {
+                HStack(spacing: 38) {
+                    ControlButton(symbol: "backward.fill", size: 17, color: .white.opacity(0.85)) { media.send("prev") }
+                    ControlButton(symbol: media.isPlaying ? "pause.fill" : "play.fill", size: 24, color: .white.opacity(0.85)) { media.send("toggle") }
+                    ControlButton(symbol: "forward.fill", size: 17, color: .white.opacity(0.85)) { media.send("next") }
+                }
+                // Star and output at the edges, their symbols lined up with the artwork and the time.
+                HStack {
+                    ControlButton(symbol: media.isFavorite ? "star.fill" : "star", size: 16, color: dim,
+                                  hoverCircle: 32, weight: .regular) { media.toggleFavorite() }
+                        .padding(.leading, -8)
+                    Spacer()
+                    ControlButton(symbol: outputSymbol, size: 16, color: ui.showOutputs ? .white : dim,
+                                  hoverCircle: 32, weight: .regular) {
+                        outputs.refresh()
+                        withAnimation(Spec.outputsSpring) { ui.showOutputs.toggle() }
+                    }
+                    .padding(.trailing, -8)
+                }
             }
             .padding(.top, 6)
+            if ui.showOutputs {
+                LockOutputsList()
+                    .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.12)),
+                                            removal: .opacity.animation(.easeOut(duration: 0.08))))
+            }
         }
         .padding(.top, 13)
         .padding(.horizontal, 16)
         .padding(.bottom, 10)
-        .frame(width: LockScreenController.size.width, height: LockScreenController.size.height, alignment: .top)
+        .frame(width: LockScreenController.size.width, height: LockScreenController.size.height + extra, alignment: .top)
+        .mask(shape)   // the list is revealed as the card grows, never drawn past its edge
         .background(
             ZStack {
                 // Soft shadow, kept outside the card so it doesn't muddy the glass.
@@ -147,5 +220,35 @@ struct LockScreenPlayer: View {
         )
         .padding(LockScreenController.margin)
         .preferredColorScheme(.dark)
+    }
+}
+
+/// The card's outputs list: every output device, the current one first. Tap a row to switch to it;
+/// drag across the selected row to set its volume. Rows morph in one after another.
+struct LockOutputsList: View {
+    private typealias L = LockScreenController
+    @ObservedObject var outputs = AudioOutputs.shared
+    private var rows: [AudioOutputs.Device] {
+        let all = outputs.devices.filter { $0.id == outputs.currentID } + outputs.devices.filter { $0.id != outputs.currentID }
+        return Array(all.prefix(LockScreenController.maxRows))
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Rectangle().fill(Color.white.opacity(0.12)).frame(height: 1)
+                .padding(.horizontal, -16)   // edge to edge, past the card's padding
+                .padding(.top, L.outsTop)
+            Text("Outputs").font(.system(size: 13, weight: .bold)).foregroundStyle(.white.opacity(0.85))
+                .frame(height: L.outsHeader)
+            VStack(spacing: L.rowGap) {
+                ForEach(Array(rows.enumerated()), id: \.element.id) { i, d in
+                    OutputRow(device: d, selected: d.id == outputs.currentID)
+                        .frame(height: L.rowH)
+                        .transition(.asymmetric(
+                            insertion: .morph.animation(.easeOut(duration: 0.26).delay(0.1 + 0.08 * Double(i))),
+                            removal: .morph.animation(.easeOut(duration: 0.1))))
+                }
+            }
+        }
+        .frame(height: L.outputsHeight(rows: rows.count), alignment: .top)
     }
 }
