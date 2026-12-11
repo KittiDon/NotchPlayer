@@ -30,7 +30,11 @@ final class MediaModel: ObservableObject {
     @Published var elapsed: Double = 0
     @Published var elapsedAt = Date()
     @Published var isPlaying = false {
-        didSet { if !isLastPlayed, isPlaying != oldValue { AudioLevels.shared.update(playing: isPlaying && hasMedia) } }
+        didSet {
+            guard !isLastPlayed, isPlaying != oldValue else { return }
+            mediaLog.log("shown: \(self.isPlaying ? "playing" : "paused", privacy: .public)")
+            AudioLevels.shared.update(playing: isPlaying && hasMedia)
+        }
     }
     @Published var artwork: NSImage?
     @Published var accent: Color = .white
@@ -54,6 +58,10 @@ final class MediaModel: ObservableObject {
         }
         launchHelper()
         dnc.postNotificationName(.init("com.notchplayer.request"), object: nil, userInfo: nil, deliverImmediately: true)
+        // Debug: `toggle` presses play/pause exactly as the button does, for timing it from outside.
+        dnc.addObserver(forName: .init("com.notchplayer.debug"), object: nil, queue: .main) { [weak self] n in
+            if n.object as? String == "toggle" { self?.send("toggle") }
+        }
     }
 
     private func launchHelper() {
@@ -155,9 +163,21 @@ final class MediaModel: ObservableObject {
         }
         Self.scriptQueue.async { [weak self] in
             var err: NSDictionary?
-            NSAppleScript(source: "tell application \"Music\" to \(line)")?.executeAndReturnError(&err)
+            Self.compiled("tell application \"Music\" to \(line)")?.executeAndReturnError(&err)
             for d in [0.15, 0.6] { DispatchQueue.main.asyncAfter(deadline: .now() + d) { self?.fetchFromMusic() } }
         }
+    }
+
+    /// Compiled once and reused: compiling an AppleScript costs more than running it, and a press
+    /// should reach Music as fast as possible. Script queue only.
+    private static var scriptCache: [String: NSAppleScript] = [:]
+    private static func compiled(_ src: String) -> NSAppleScript? {
+        if let s = scriptCache[src] { return s }
+        guard let s = NSAppleScript(source: src) else { return nil }
+        var err: NSDictionary?
+        s.compileAndReturnError(&err)
+        scriptCache[src] = s
+        return s
     }
 
     /// Bumped on every track change; views use it as an identity to morph old → new.
@@ -172,7 +192,14 @@ final class MediaModel: ObservableObject {
         let path = u["art"] as? String ?? ""
         let at = Date(timeIntervalSince1970: u["at"] as? Double ?? Date().timeIntervalSince1970)
         let e = u["elapsed"] as? Double ?? 0
-        let playing = u["playing"] as? Bool ?? false
+        var playing = u["playing"] as? Bool ?? false
+        if let p = promised {
+            if playing == p.playing || Date() > p.until {
+                promised = nil                // Music caught up, or never did: show the truth
+            } else {
+                playing = p.playing           // a report from before the command took effect
+            }
+        }
         bundleID = u["bundle"] as? String ?? ""
 
         let trackChanged = newTitle != title || newArtist != artist || newAlbum != album
@@ -236,23 +263,52 @@ final class MediaModel: ObservableObject {
     }
 
     func send(_ cmd: String, value: Double? = nil) {
+        mediaLog.log("press: \(cmd, privacy: .public)")
         if isLastPlayed {
             // Live track present: control it. Otherwise Music is closed or empty: wake it up
             // with the command (AppleScript launches Music and resumes the last track).
             if MediaModel.shared.hasMedia { MediaModel.shared.send(cmd, value: value); return }
-            if cmd == "toggle" { elapsed = currentElapsed(); elapsedAt = Date(); isPlaying.toggle() }
             musicScript(cmd == "toggle" ? "play" : cmd, value: value)
+            if cmd == "toggle" { promise(!isPlaying) }
             return
         }
-        var info: [String: Any] = ["cmd": cmd]
-        if let value { info["value"] = value }
-        if cmd == "toggle" {
-            elapsed = currentElapsed(); elapsedAt = Date(); isPlaying.toggle()
+        // The command goes out first: it must never wait on anything, the UI included.
+        if viaScript {
+            musicScript(cmd, value: value)
+        } else {
+            var info: [String: Any] = ["cmd": cmd]
+            if let value { info["value"] = value }
+            dnc.postNotificationName(.init("com.notchplayer.command"), object: nil, userInfo: info, deliverImmediately: true)
         }
-        if cmd == "seek", let value { elapsed = value; elapsedAt = Date() }
-        if viaScript { musicScript(cmd, value: value); return }
-        dnc.postNotificationName(.init("com.notchplayer.command"), object: nil, userInfo: info, deliverImmediately: true)
+        switch cmd {
+        case "toggle": promise(!isPlaying)
+        case "play": promise(true)
+        case "pause": promise(false)
+        case "seek": if let value { elapsed = value; elapsedAt = Date() }
+        default: break
+        }
     }
+
+    // MARK: Play/pause promise
+    //
+    // The button flips the moment it's pressed, and then holds. Music takes a beat to act on a
+    // command, and the reports that arrive in that beat still carry the old state: taken at face
+    // value they flipped the button back and then forward again, which felt like lag
+    // (user, 2026-12-11). Reports that contradict the press are ignored for a short window; one
+    // that agrees ends it early. If Music never follows (a track that won't load), the window
+    // runs out and the button shows what Music is really doing.
+
+    private var promised: (playing: Bool, until: Date)?
+    private static let promiseWindow: TimeInterval = 2.5
+
+    private func promise(_ playing: Bool) {
+        promised = (playing, Date().addingTimeInterval(Self.promiseWindow))
+        guard playing != isPlaying else { return }
+        elapsed = currentElapsed(); elapsedAt = Date()
+        isPlaying = playing
+    }
+
+    private var holdingPromise: Bool { promised.map { Date() < $0.until } ?? false }
 
     // MARK: Last played (lock screen)
 
@@ -268,9 +324,11 @@ final class MediaModel: ObservableObject {
     private func copyFromShared() {
         let s = MediaModel.shared
         guard s.hasMedia else {
-            if isPlaying { isPlaying = false; elapsed = currentElapsed(); elapsedAt = Date(); saveLast() }
+            // While a press is still waking Music up, keep showing what was pressed.
+            if isPlaying, !holdingPromise { isPlaying = false; elapsed = currentElapsed(); elapsedAt = Date(); saveLast() }
             return
         }
+        promised = nil   // the live model has the track now, and its own promise
         if title != s.title { title = s.title }
         if artist != s.artist { artist = s.artist }
         if album != s.album { album = s.album }
