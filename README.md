@@ -16,9 +16,14 @@ An Apple Music player that lives in the MacBook notch, with a matching player on
 - **Lyrics:** the speech bubble at the top left opens them beside the artwork. Lines glide up one after
   another, words fill as they're sung and held notes glow, where the timing exists. Click a line to
   jump to it, or scroll to read ahead.
+- **Claude Code in the notch:** while [Claude Code](https://claude.com/claude-code) works, its
+  little mascot takes over the pill, with a live count of the tokens it writes (its agents' too). When
+  it finishes, the pill shows how long it took. Music carries on in a small bubble beside it.
 - **Liquid Glass** on macOS 26 and later, with a blur on older systems.
 
-In the notch, click the artwork to open Music. Right-click it for glass options and Quit.
+In the notch, click the artwork to open Music. While Claude is showing, click the mascot to open Claude,
+or anywhere else on the pill for the player. Right-click the notch for glass options, to turn Claude
+Code off, and to quit.
 
 ## Requirements
 
@@ -54,6 +59,12 @@ survive rebuilds; otherwise it signs ad-hoc and macOS asks again after every bui
 - **The clock in the album view:** the lock screen's own, from the private LoginUIKit framework, in
   the style set in System Settings and in the same place.
 - **The waveform:** listens to Music's audio output (macOS asks for permission). Nothing is recorded.
+- **Claude Code:** reads the status files and token counts Claude Code already keeps in `~/.claude`.
+  Nothing is installed into Claude Code, no settings are changed and nothing leaves the Mac.
+- **The live token count:** Claude Code logs a message's tokens once the message is finished. Until
+  then the app works them out from Claude's recent pace, and only while macOS's own byte counts (the
+  ones `nettop` shows, from the private NetworkStatistics framework) say a reply is arriving. They show
+  that something is received, not what. The logged number then replaces the estimate.
 - **Lyrics:** come from [LRCLIB](https://lrclib.net), a free, open database. Only while the lyrics are
   open, the app sends it the song's title, artist, album and length. Answers are kept in
   `~/Library/Caches/NotchPlayer`.
@@ -62,9 +73,12 @@ survive rebuilds; otherwise it signs ad-hoc and macOS asks again after every bui
 
 This uses private macOS APIs, so a future macOS update may break it.
 
+The mascot is Claude Code's and belongs to Anthropic. This project isn't affiliated with them.
+
 ## Debug flags
 
 - `--preview-lock` shows the lock-screen card on the desktop. `--preview-lock-behind` does the same
   behind every other window.
+- `-claudeHome <folder>` reads Claude Code's status from another folder.
 - `--glass-lab` opens a window for tuning the glass.
 - `./snap.sh` asks the running app to render its views into `shots/`.

@@ -36,6 +36,16 @@ enum Snapshotter {
             let ui = NotchUI(); ui.metrics = metrics; ui.state = st; ui.swell = swell; ui.live = false
             save(notch(ui), to: "\(dir)/notch-\(name).png")
         }
+        // Claude Code's pill: (name, phase, hover, pointer over the word, music playing).
+        let claude: [(String, ClaudeActivity.Phase, Bool, Bool, Bool)] = [
+            ("working", .working, false, false, false), ("done", .done, false, false, false), ("waiting", .waiting, false, false, false),
+            ("working-music", .working, false, false, true), ("done-hover", .done, true, false, true), ("open-hover", .done, true, true, false)]
+        for (name, phase, swell, label, music) in claude {
+            let ui = NotchUI(); ui.metrics = metrics; ui.state = .compact; ui.swell = swell; ui.live = music
+            ui.subject = .claude; ui.hoverClaude = label; ui.claudeWide = Spec.claudeWide(digits: 5)
+            ui.claude = .init(phase: phase, tokens: 12_345, took: name == "done" ? 23 : 252, working: 1, turn: 1)
+            save(notch(ui), to: "\(dir)/claude-\(name).png")
+        }
         // Mid-morph frames: (open progress, content progress).
         for (p, c, tag) in [(0.27, 0.1, "open-05"), (0.75, 0.42, "open-12"), (0.94, 0.6, "open-15"), (1.05, 0.9, "open-22"),
                              (0.6, 0.0, "close-13"), (0.3, 0.0, "close-20")] {

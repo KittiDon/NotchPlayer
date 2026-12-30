@@ -25,6 +25,14 @@ enum Spec {
     // notch), no artwork or waveform; hover swells it to 217.5 × 36.5 with a spring.
     static let pausedSide: CGFloat = 6, pausedSwellW: CGFloat = 26.5
     static let openW: CGFloat = 342, openH: CGFloat = 181
+    // Claude Code's pill: 280 × 32, room for the mascot on one side and "✓ 23s" on the other. While
+    // it's up, playing music moves to a small bubble beside it.
+    static let claudeSide: CGFloat = 50.5
+    /// Extra room on each side for a five- or six-digit token count.
+    static func claudeWide(digits: Int) -> CGFloat { digits < 5 ? 0 : digits == 5 ? 7 : 15 }
+    static let bubble: CGFloat = 30, bubbleGap: CGFloat = 5
+    /// How much of the pill's left end (when hovered) opens Claude.
+    static let claudeLabel: CGFloat = 78
     static let flareRest: CGFloat = 6, flareSwell: CGFloat = 7, flareOpen: CGFloat = 14
     static let radiusRest: CGFloat = 8, radiusSwell: CGFloat = 9, radiusOpen: CGFloat = 25
     // Outputs section under the player (separator at y 178, label centre 195, rows from 210.5)
@@ -46,15 +54,21 @@ enum Spec {
     /// Player content blurs in over ~0.25 s; on close it is gone in ~70 ms.
     static let contentIn = Animation.timingCurve(0.3, 0, 0.55, 1, duration: 0.26)
     static let contentOut = Animation.easeOut(duration: 0.08)
+    /// Between two pills: down to the bare notch in ~0.25 s, then out again.
+    static let dipSpring = Animation.spring(response: 0.26, dampingFraction: 0.95)
+    static let dipTime = 0.27
 }
 
-/// The four values the notch animates. Everything on screen is derived from them each frame.
+/// The values the notch animates. Everything on screen is derived from them each frame.
 struct NotchFrame: Equatable {
     var open: CGFloat = 0     // 0 = pill, 1 = player (springs slightly past 1)
     var swell: CGFloat = 0    // hover swell of the pill
     var media: CGFloat = 0    // 0 = bare notch (nothing playing), 1 = music pill
     var extra: CGFloat = 0    // height of the outputs section
     var live: CGFloat = 1     // 1 = playing (art + waveform pill), 0 = paused (empty pill)
+    var claude: CGFloat = 0   // 1 = the pill is Claude Code's, 0 = the music's
+    var bubble: CGFloat = 0   // 1 = music bubble out beside Claude's pill
+    var wide: CGFloat = 0     // extra width on each side of Claude's pill
 }
 
 /// Sizes and content rects for one frame. Content rects are relative to the body's top-left.
@@ -66,8 +80,8 @@ struct NotchGeometry {
     init(_ f: NotchFrame, _ m: NotchMetrics) {
         let p = f.open, pc = clamp01(f.open), s = f.swell
         let nW = m.notchWidth, nH = m.notchHeight
-        let side = lerp(Spec.pausedSide, Spec.compactSide, f.live)
-        let swellW = lerp(Spec.pausedSwellW, Spec.swellW, f.live)
+        let side = lerp(lerp(Spec.pausedSide, Spec.compactSide, f.live), Spec.claudeSide + f.wide, f.claude)
+        let swellW = lerp(lerp(Spec.pausedSwellW, Spec.swellW, f.live), Spec.swellW, f.claude)
         let restW = lerp(nW, nW + 2 * side + s * swellW, f.media)
         let restH = nH + s * Spec.swellH * f.media
         // Height leads width (recording: 43 % / 27 % at 0.05 s, 100 % / 92 % at 0.15 s); on close it lags.
@@ -98,6 +112,19 @@ final class NotchUI: ObservableObject {
     @Published var outputRows = 1
     /// Music is playing (pill shows art + waveform) vs paused (empty pill).
     @Published var live = true
+
+    /// Whose pill it is. Claude Code's comes first while it works, and until its result is seen.
+    enum Subject { case music, claude }
+    @Published var subject = Subject.music
+    /// Between two pills: the notch shrinks back to its bare shape, then grows with the new content.
+    @Published var dip = false
+    /// What Claude's pill shows. Set by the controller, so it only changes at the right moment.
+    @Published var claude = ClaudeActivity.Status()
+    @Published var hoverClaude = false
+    @Published var claudeWide: CGFloat = 0
+    @Published var showClaude = UserDefaults.standard.object(forKey: "showClaude") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(showClaude, forKey: "showClaude") }
+    }
     /// Liquid Glass variant for the player: clear (default, like Apple's) or frosted (regular).
     @Published var clearGlass = UserDefaults.standard.object(forKey: "clearGlass") as? Bool ?? true {
         didSet { UserDefaults.standard.set(clearGlass, forKey: "clearGlass") }
@@ -113,9 +140,12 @@ final class NotchUI: ObservableObject {
     var frame: NotchFrame {
         NotchFrame(open: state == .expanded ? 1 : 0,
                    swell: swell && state == .compact ? 1 : 0,
-                   media: state == .idle ? 0 : 1,
+                   media: state == .idle || dip ? 0 : 1,
                    extra: showOutputs && state == .expanded ? Spec.outputsHeight(rows: outputRows) : 0,
-                   live: live ? 1 : 0)
+                   live: live ? 1 : 0,
+                   claude: subject == .claude && state != .expanded ? 1 : 0,
+                   bubble: subject == .claude && state == .compact && live && !swell && !dip ? 1 : 0,
+                   wide: claude.phase == .working ? claudeWide : 0)
     }
 }
 
@@ -189,6 +219,7 @@ struct OutsideOf<S: Shape>: Shape {
 final class NotchController: NSObject {
     let ui = NotchUI()
     let media = MediaModel.shared
+    let claude = ClaudeActivity.shared
     private var panel: NotchPanel!
     private var timer: Timer?
     private var leaveSince: Date?
@@ -248,26 +279,46 @@ final class NotchController: NSObject {
 
     private func tick() {
         let m = NSEvent.mouseLocation
-        guard media.hasMedia else {
+        let status = claude.status
+        let claudeUp = ui.showClaude && status.phase != .none
+        guard media.hasMedia || claudeUp else {
             if ui.state != .idle {
                 withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : Spec.closeSpring) {
-                    ui.state = .idle; ui.swell = false; ui.showOutputs = false; ui.hoverWave = false
+                    ui.state = .idle; ui.swell = false; ui.showOutputs = false; ui.hoverWave = false; ui.hoverClaude = false
                 }
             }
             panel.ignoresMouseEvents = true
             return
         }
-        if ui.state == .idle { withAnimation(Spec.swellSpring) { ui.state = .compact } }
-        if ui.live != media.isPlaying { withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : Spec.liveSpring) { ui.live = media.isPlaying } }
+        let playing = media.hasMedia && media.isPlaying
+        if ui.live != playing { withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : Spec.liveSpring) { ui.live = playing } }
+        if ui.state == .idle {
+            // From the bare notch any pill can grow straight away.
+            ui.subject = claudeUp ? .claude : .music
+            ui.claude = status
+            withAnimation(Spec.swellSpring) { ui.state = .compact }
+        }
+        if ui.state == .expanded, !media.hasMedia { collapse() }
+        if ui.state == .compact { updateSubject(claudeUp, status) }
+        let wide = Spec.claudeWide(digits: claude.count.digits)
+        if ui.claudeWide != wide { withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : Spec.swellSpring) { ui.claudeWide = wide } }
 
         let r = shapeRect()
         let inside = r.insetBy(dx: -3, dy: -3).contains(m)
         switch ui.state {
         case .compact:
+            guard !ui.dip else { break }
             // Hover only swells the pill; a click opens it (see tapPill).
-            if ui.swell != inside { withAnimation(reduceMotion ? .easeOut(duration: 0.15) : Spec.swellSpring) { ui.swell = inside } }
-            let wave = inside && media.isPlaying && m.x > r.maxX - 46
+            if ui.swell != inside {
+                withAnimation(reduceMotion ? .easeOut(duration: 0.15) : Spec.swellSpring) { ui.swell = inside }
+                if inside { lookedAt = ui.subject == .claude && ui.claude.phase == .done ? ui.claude.turn : nil }
+                else if let t = lookedAt, t == status.turn { lookedAt = nil; claude.dismiss() }   // seen it
+            }
+            let mine = ui.subject == .music
+            let wave = mine && inside && media.isPlaying && m.x > r.maxX - 46
             if wave != ui.hoverWave { withAnimation(.easeOut(duration: 0.16)) { ui.hoverWave = wave } }
+            let label = !mine && inside && m.x < r.minX + Spec.claudeLabel
+            if label != ui.hoverClaude { withAnimation(.easeOut(duration: 0.16)) { ui.hoverClaude = label } }
         case .expanded:
             if inside || pinned { leaveSince = nil }
             else if leaveSince == nil { leaveSince = Date() }
@@ -276,6 +327,30 @@ final class NotchController: NSObject {
             break
         }
         panel.ignoresMouseEvents = !inside
+    }
+
+    /// The finished turn the pointer is on: leaving it counts as having seen it.
+    private var lookedAt: Int?
+
+    /// Gives the pill to Claude or the music. Going from one to the other, or from a finished turn
+    /// to a new one, passes through the bare notch; a turn that finishes changes in place.
+    private func updateSubject(_ claudeUp: Bool, _ status: ClaudeActivity.Status) {
+        guard !ui.dip else { return }
+        let want: NotchUI.Subject = claudeUp ? .claude : .music
+        let newTurn = want == .claude && ui.claude.turn != status.turn && ui.claude.phase == .done
+        if want != ui.subject || newTurn {
+            withAnimation(reduceMotion ? .easeInOut(duration: 0.15) : Spec.dipSpring) {
+                ui.dip = true; ui.swell = false; ui.hoverWave = false; ui.hoverClaude = false
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + Spec.dipTime) { [self] in
+                let now = claude.status
+                ui.subject = ui.showClaude && now.phase != .none ? .claude : .music
+                if ui.subject == .claude { ui.claude = now }
+                withAnimation(reduceMotion ? .easeInOut(duration: 0.15) : Spec.swellSpring) { ui.dip = false }
+            }
+        } else if want == .claude, ui.claude != status {
+            withAnimation(.smooth(duration: 0.35)) { ui.claude = status }
+        }
     }
 
     /// Click on the pill: over the waveform it plays/pauses, anywhere else it opens the player.
@@ -294,14 +369,24 @@ final class NotchController: NSObject {
     }
 
     private func tapPill() {
-        guard ui.state == .compact else { return }
+        guard ui.state == .compact, !ui.dip else { return }
+        if ui.subject == .claude {
+            let done = ui.claude.phase == .done
+            if ui.hoverClaude || !media.hasMedia {
+                NSLog("NotchPlayer: pill tap → open Claude")
+                claude.openApp()
+                if done { claude.dismiss() }
+                return
+            }
+            if done { claude.dismiss() }
+        }
         if ui.hoverWave { NSLog("NotchPlayer: pill tap → toggle"); media.send("toggle"); return }
         NSLog("NotchPlayer: pill tap → open")
         AudioOutputs.shared.refresh()
         ui.outputRows = AudioOutputs.shared.devices.count
         leaveSince = nil
         withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : Spec.openSpring) {
-            ui.state = .expanded; ui.hoverWave = false
+            ui.state = .expanded; ui.hoverWave = false; ui.hoverClaude = false
         }
     }
 
@@ -338,6 +423,10 @@ final class NotchController: NSObject {
         sub.addItem(frost)
         glassItem.submenu = sub
         m.addItem(glassItem)
+        let cl = NSMenuItem(title: "Show Claude Code", action: #selector(toggleClaude), keyEquivalent: "")
+        cl.target = self
+        cl.state = ui.showClaude ? .on : .off
+        m.addItem(cl)
         m.addItem(.separator())
         let quit = NSMenuItem(title: "Quit NotchPlayer", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quit.target = NSApp
@@ -352,6 +441,8 @@ final class NotchController: NSObject {
 
     @objc private func setTone(_ sender: NSMenuItem) { ui.glass.adaptive = sender.tag }
 
+    @objc private func toggleClaude() { ui.showClaude.toggle() }
+
     @objc private func toggleLensing() { ui.glass.lensing = ui.glass.lensing == 0 ? 1 : 0 }
 
     @objc private func setGlass(_ sender: NSMenuItem) {
@@ -361,7 +452,10 @@ final class NotchController: NSObject {
 
     private func collapse() {
         leaveSince = nil
+        let up = ui.showClaude && claude.status.phase != .none
         withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : Spec.closeSpring) {
+            ui.subject = up ? .claude : .music
+            if up { ui.claude = claude.status }
             ui.state = .compact; ui.swell = false; ui.showOutputs = false
         }
     }
@@ -397,11 +491,14 @@ struct MorphNotch: View, Animatable {
     @EnvironmentObject var ui: NotchUI
     @EnvironmentObject var media: MediaModel
 
-    var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, AnimatablePair<CGFloat, AnimatablePair<CGFloat, CGFloat>>> {
-        get { .init(.init(f.open, f.swell), .init(f.media, .init(f.extra, f.live))) }
-        set { f = NotchFrame(open: newValue.first.first, swell: newValue.first.second,
-                             media: newValue.second.first, extra: newValue.second.second.first,
-                             live: newValue.second.second.second) }
+    typealias Pair = AnimatablePair<CGFloat, CGFloat>
+    var animatableData: AnimatablePair<AnimatablePair<Pair, Pair>, AnimatablePair<Pair, Pair>> {
+        get { .init(.init(.init(f.open, f.swell), .init(f.media, f.extra)), .init(.init(f.live, f.claude), .init(f.bubble, f.wide))) }
+        set {
+            let a = newValue.first, b = newValue.second
+            f = NotchFrame(open: a.first.first, swell: a.first.second, media: a.second.first, extra: a.second.second,
+                           live: b.first.first, claude: b.first.second, bubble: b.second.first, wide: b.second.second)
+        }
     }
 
     var body: some View {
@@ -472,7 +569,7 @@ struct MorphNotch: View, Animatable {
                 .onTapGesture { if isOpen { ui.onArtTap() } }
                 .allowsHitTesting(isOpen)
                 .scaleEffect(1 - 0.12 * paused * pc)
-                .opacity(Double(lerp(f.live, 1 - 0.55 * paused, f.open)))
+                .opacity(Double(clamp01(lerp(f.live * (1 - f.claude), 1 - 0.55 * paused, f.open))))
                 .offset(x: g.art.minX, y: g.art.minY)
 
                 ZStack {
@@ -486,15 +583,36 @@ struct MorphNotch: View, Animatable {
                     }
                 }
                 .frame(width: g.wave.width, height: g.wave.height)
-                .opacity(Double(clamp01(lerp(f.live, 1, f.open))))
+                .opacity(Double(clamp01(lerp(f.live * (1 - f.claude), 1, f.open))))
                 .offset(x: g.wave.minX, y: g.wave.minY)
+
+                if f.claude > 0.01 {
+                    ClaudePill(status: ui.claude, hover: ui.swell, overLabel: ui.hoverClaude, still: snapshot)
+                        .frame(width: g.W, height: g.H)
+                        .opacity(Double(clamp01(f.claude * 2 - 1) * (1 - pc)))
+                }
             }
-            .opacity(Double(f.media))
+            .blur(radius: 5 * (1 - clamp01(f.media)))
+            .opacity(Double(clamp01(f.media * 1.5 - 0.5)))
             .frame(width: g.W, height: g.H, alignment: .topLeading)
             .mask(alignment: .topLeading) {
                 shape.frame(width: sr.width, height: sr.height).offset(x: -g.flare)
             }
             .offset(x: x0)
+
+            // The music's bubble, sliding out from behind Claude's pill.
+            if f.bubble > 0.01 {
+                let b = clamp01(f.bubble), d = Spec.bubble
+                ArtworkView(image: media.artwork, corner: 4.5)
+                    .frame(width: 18, height: 18)
+                    .frame(width: d, height: d)
+                    .background(Circle().fill(Color.black))
+                    .scaleEffect(lerp(0.5, 1, f.bubble))
+                    .opacity(Double(b))
+                    .offset(x: x0 + g.W + lerp(-d, Spec.bubbleGap, f.bubble), y: (metrics.notchHeight - d) / 2)
+                    .zIndex(-1)
+                    .allowsHitTesting(false)
+            }
 
             // Pill tap target (the player's own buttons take clicks once open).
             if !isOpen {

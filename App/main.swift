@@ -5,6 +5,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     lazy var lock = LockScreenController(preview: CommandLine.arguments.contains { $0.hasPrefix("--preview-lock") })
     func applicationDidFinishLaunching(_ n: Notification) {
         MediaModel.shared.start()
+        ClaudeActivity.shared.start()
         notch.start()
         lock.start()
         Snapshotter.listen { [notch] in notch.ui.metrics }
