@@ -20,7 +20,10 @@ cat > "$HELPER/Contents/Info.plist" <<P
 P
 codesign -f -s - -i com.apple.controlcenter.notchmrhelper "$HELPER"
 
-swiftc "${FLAGS[@]}" App/*.swift -o "$APP/Contents/MacOS/NotchPlayer"
+# MediaCoreUI draws Apple Music's moving background. It's private, so Interfaces/ describes the parts
+# used, and it's linked weakly: the app still starts on a macOS that doesn't have them.
+swiftc "${FLAGS[@]}" -I Interfaces -F "$(xcrun --show-sdk-path)/System/Library/PrivateFrameworks" \
+  -Xlinker -weak_framework -Xlinker MediaCoreUI App/*.swift -o "$APP/Contents/MacOS/NotchPlayer"
 cat > "$APP/Contents/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>

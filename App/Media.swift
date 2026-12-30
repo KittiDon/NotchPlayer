@@ -42,7 +42,8 @@ final class MediaModel: ObservableObject {
     @Published var isFavorite = false
 
     var hasMedia: Bool { !title.isEmpty }
-    private var artPath = ""
+    /// The artwork's file, for views that want it larger than `artwork`.
+    private(set) var artPath = ""
     private let dnc = DistributedNotificationCenter.default()
     private var helper: Process?
 
@@ -251,12 +252,12 @@ final class MediaModel: ObservableObject {
     }
 
     /// Decodes and downsamples artwork (max 400 px) so drawing it never stalls the UI.
-    static func loadArtwork(_ path: String) -> NSImage? {
+    static func loadArtwork(_ path: String, maxPixels: Int = 400) -> NSImage? {
         let url = URL(fileURLWithPath: path) as CFURL
         guard let src = CGImageSourceCreateWithURL(url, nil),
               let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceThumbnailMaxPixelSize: 400,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixels,
                 kCGImageSourceShouldCacheImmediately: true,
               ] as CFDictionary) else { return nil }
         return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
@@ -336,6 +337,7 @@ final class MediaModel: ObservableObject {
         if elapsed != s.elapsed { elapsed = s.elapsed }
         if elapsedAt != s.elapsedAt { elapsedAt = s.elapsedAt }
         if isPlaying != s.isPlaying { isPlaying = s.isPlaying }
+        artPath = s.artPath
         if artwork !== s.artwork { artwork = s.artwork; accent = s.accent }
         if trackID != s.trackID { trackID = s.trackID }
         if savedTrackID != trackID || savedPlaying != isPlaying { saveLast() }
@@ -345,7 +347,7 @@ final class MediaModel: ObservableObject {
         savedTrackID = trackID; savedPlaying = isPlaying
         UserDefaults.standard.set([
             "title": title, "artist": artist, "album": album, "duration": duration,
-            "elapsed": currentElapsed(),
+            "elapsed": currentElapsed(), "art": artPath,
         ] as [String: Any], forKey: "lastPlayed")
         let url = Self.lastDir.appendingPathComponent("last-artwork.png")
         if let tiff = artwork?.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
@@ -364,6 +366,7 @@ final class MediaModel: ObservableObject {
         elapsed = d["elapsed"] as? Double ?? 0
         elapsedAt = Date()
         isPlaying = false
+        artPath = d["art"] as? String ?? ""
         let path = Self.lastDir.appendingPathComponent("last-artwork.png").path
         if let img = Self.loadArtwork(path) { artwork = img; accent = Self.accentColor(img) }
     }

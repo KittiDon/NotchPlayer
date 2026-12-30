@@ -10,9 +10,15 @@ An Apple Music player that lives in the MacBook notch, with a matching player on
 - **On the lock screen:** a Liquid Glass card, always showing the last track played. Like the iPhone's,
   it has a favourite star at the left of the controls and an audio output button at the right, which
   opens the outputs list right on the card.
+- **Album view:** click the artwork on the lock screen and it fills the screen, over the same flowing
+  background Apple Music makes from the album's colours, with the lock screen's own clock and a slim
+  player. ✕ or the artwork closes the view.
+- **Lyrics:** the speech bubble at the top left opens them beside the artwork. Lines glide up one after
+  another, words fill as they're sung and held notes glow, where the timing exists. Click a line to
+  jump to it, or scroll to read ahead.
 - **Liquid Glass** on macOS 26 and later, with a blur on older systems.
 
-Click the artwork to open Music. Right-click the notch for glass options and Quit.
+In the notch, click the artwork to open Music. Right-click it for glass options and Quit.
 
 ## Requirements
 
@@ -42,7 +48,15 @@ survive rebuilds; otherwise it signs ad-hoc and macOS asks again after every bui
   value, so the shape, artwork and waveform move together.
 - **The lock screen:** a window in a private SkyLight space, shown on `com.apple.screenIsLocked`
   and hidden on unlock.
+- **The background in the album view:** Apple Music's own, from the private MediaCoreUI framework
+  (macOS 26 and later). `Interfaces/` describes the two calls used, so the compiler can check them. It's
+  linked weakly, and older systems get a simpler background drawn by the app.
+- **The clock in the album view:** the lock screen's own, from the private LoginUIKit framework, in
+  the style set in System Settings and in the same place.
 - **The waveform:** listens to Music's audio output (macOS asks for permission). Nothing is recorded.
+- **Lyrics:** come from [LRCLIB](https://lrclib.net), a free, open database. Only while the lyrics are
+  open, the app sends it the song's title, artist, album and length. Answers are kept in
+  `~/Library/Caches/NotchPlayer`.
 - **Favourite:** sets Music's favourite flag with AppleScript (macOS asks for permission the first
   time).
 
@@ -50,6 +64,7 @@ This uses private macOS APIs, so a future macOS update may break it.
 
 ## Debug flags
 
-- `--preview-lock` shows the lock-screen card on the desktop.
+- `--preview-lock` shows the lock-screen card on the desktop. `--preview-lock-behind` does the same
+  behind every other window.
 - `--glass-lab` opens a window for tuning the glass.
 - `./snap.sh` asks the running app to render its views into `shots/`.

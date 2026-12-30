@@ -1,0 +1,16 @@
+// swift-interface-format-version: 1.0
+// swift-module-flags: -target arm64-apple-macos14.0 -enable-library-evolution -swift-version 5 -module-name MediaCoreUI
+// The two pieces of Apple's private MediaCoreUI framework that NotchPlayer uses, described so the
+// compiler can call them. The code itself is in macOS; see App/AppleBackdrop.swift.
+import AppKit
+import Swift
+import SwiftUI
+@available(macOS 26.0, *)
+public struct BackdropView : SwiftUI.View {
+  public init(image: AppKit.NSImage?)
+  @_Concurrency.MainActor @preconcurrency public var body: some SwiftUI.View { get }
+}
+@available(macOS 26.0, *)
+extension SwiftUI.View {
+  nonisolated public func backdropIsPaused(_ paused: Swift.Bool) -> some SwiftUI.View
+}

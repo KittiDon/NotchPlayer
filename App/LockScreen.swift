@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import CoreAudio
 import SwiftUI
 
@@ -6,7 +7,12 @@ import SwiftUI
 /// that draws above the login window; shown on com.apple.screenIsLocked.
 final class LockScreenController {
     private var window: NSWindow!
+    /// The album view, over the whole screen. Only on screen while it's open.
+    private var album: NSWindow!
+    private var albumWatch: AnyCancellable?
     private let preview: Bool
+    /// `--preview-lock-behind`: keeps the preview under every other window, for captures.
+    private let behind = CommandLine.arguments.contains("--preview-lock-behind")
     static let size = CGSize(width: 330, height: 167)
     /// Card bottom, in points above the screen bottom. 124 covered the account picture and name
     /// on the macOS 27 lock screen (the avatar's top sits ~170 pt up), so the card clears it.
@@ -29,16 +35,13 @@ final class LockScreenController {
     func start() {
         // NotchPanel always reports an active appearance: a plain non-key window renders
         // Liquid Glass flat ("inactive"), which is what made the card look frosted.
-        window = NotchPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        window.isOpaque = false
-        window.backgroundColor = .clear
-        window.hasShadow = false
-        window.level = .init(rawValue: Int(CGShieldingWindowLevel()))
-        window.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
-        (window as? NSPanel)?.hidesOnDeactivate = false   // the login window takes over activation
-        window.isReleasedWhenClosed = false
-        let host = NSHostingView(rootView: LockScreenPlayer().environmentObject(MediaModel.lastPlayed))
-        window.contentView = host
+        window = makeWindow(LockScreenPlayer().environmentObject(MediaModel.lastPlayed))
+        album = makeWindow(AlbumRoot().environmentObject(MediaModel.lastPlayed))
+        album.alphaValue = 0
+        album.ignoresMouseEvents = true
+        LockUI.shared.beforeOpen = { [weak self] in self?.showAlbum(true) }
+        albumWatch = LockUI.shared.$album.removeDuplicates().dropFirst().receive(on: RunLoop.main)
+            .sink { [weak self] open in if !open { self?.showAlbum(false) } }
         place()
         window.alphaValue = 0
         window.ignoresMouseEvents = true
@@ -51,12 +54,57 @@ final class LockScreenController {
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in self?.place() }
         // Debug hook, like the notch's: `lock-outputs` opens or closes the card's outputs list.
         dnc.addObserver(forName: .init("com.notchplayer.debug"), object: nil, queue: .main) { n in
-            guard n.object as? String == "lock-outputs" else { return }
-            AudioOutputs.shared.refresh()
-            withAnimation(Spec.outputsSpring) { LockUI.shared.showOutputs.toggle() }
+            switch n.object as? String {
+            case "lock-outputs":
+                AudioOutputs.shared.refresh()
+                withAnimation(Spec.outputsSpring) { LockUI.shared.showOutputs.toggle() }
+            case "lock-album": LockUI.shared.album ? LockUI.shared.close() : LockUI.shared.open()
+            case "lock-lyrics": LockUI.shared.toggleLyrics()
+            default: break
+            }
         }
         if preview { show(true) }
     }
+
+    private func makeWindow<V: View>(_ root: V) -> NSWindow {
+        let w = NotchPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        w.isOpaque = false
+        w.backgroundColor = .clear
+        w.hasShadow = false
+        w.level = behind ? .init(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1) : .init(rawValue: Int(CGShieldingWindowLevel()))
+        w.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        w.hidesOnDeactivate = false   // the login window takes over activation
+        w.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: root)
+        host.sizingOptions = []       // the windows are sized in place(), never by their content
+        w.contentView = host
+        return w
+    }
+
+    /// Opens or folds away the album view. The small card fades under it, and the album window only
+    /// exists on screen while it's needed, so it can never cover the desktop or take its clicks.
+    private func showAlbum(_ open: Bool) {
+        albumOff?.cancel()
+        if open {
+            album.alphaValue = 1
+            album.ignoresMouseEvents = false
+            album.orderFrontRegardless()
+            if !preview { SkyLightOperator.shared.delegate(album) }
+            window.ignoresMouseEvents = true
+        } else {
+            album.ignoresMouseEvents = true
+            window.ignoresMouseEvents = !cardUp
+            let off = DispatchWorkItem { [weak self] in self?.album.orderOut(nil) }
+            albumOff = off
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: off)
+        }
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = open ? 0.18 : 0.3
+            window.animator().alphaValue = cardUp && !open ? 1 : 0
+        }
+    }
+    private var albumOff: DispatchWorkItem?
+    private var cardUp = false
 
     private func place() {
         let s = NSScreen.screens.first ?? NSScreen.main!
@@ -65,6 +113,7 @@ final class LockScreenController {
         let m = Self.margin
         window.setFrame(NSRect(x: f.midX - Self.size.width / 2 - m, y: f.minY + Self.bottomOffset - m,
                                width: Self.size.width + 2 * m, height: Self.windowHeight), display: true)
+        album.setFrame(f, display: false)
     }
 
     private func show(_ on: Bool) {
@@ -73,7 +122,20 @@ final class LockScreenController {
         NSLog("NotchPlayer: screen %@ → lock card %@", on ? "locked" : "unlocked", visible ? "shown" : "hidden")
         // While hidden (alpha 0) the card must not swallow clicks on the desktop.
         window.ignoresMouseEvents = !visible
-        if !on { LockUI.shared.showOutputs = false }   // next lock starts with the list closed
+        cardUp = visible
+        if on { AlbumArt.shared.start() } else { AlbumArt.shared.stop() }
+        if !on {
+            // The next lock starts with the small card and its list closed.
+            LockUI.shared.showOutputs = false
+            if LockUI.shared.album {
+                // Unlocked from the album view: fade it out as it is, don't fold it up first.
+                NSAnimationContext.runAnimationGroup({ $0.duration = 0.35; album.animator().alphaValue = 0 }) {
+                    if !LockUI.shared.album { return }
+                    LockUI.shared.album = false; LockUI.shared.lyrics = false
+                }
+                album.ignoresMouseEvents = true
+            }
+        }
         watch?.invalidate(); watch = nil
         if visible {
             window.orderFrontRegardless()
@@ -147,6 +209,42 @@ extension LockScreenController {
 final class LockUI: ObservableObject {
     static let shared = LockUI()
     @Published var showOutputs = false
+    /// The album view, and the lyrics beside it.
+    @Published var album = false
+    @Published var lyrics = false
+
+    /// Puts the album window on screen; set by the controller.
+    var beforeOpen: () -> Void = {}
+
+    static let openSpring = Animation.spring(response: 0.52, dampingFraction: 0.86)
+    static let lyricsSpring = Animation.spring(response: 0.6, dampingFraction: 0.9)
+
+    private var motion: Animation? { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? .easeInOut(duration: 0.25) : nil }
+
+    func open() {
+        guard !album else { return }
+        AlbumArt.shared.start()
+        showOutputs = false
+        // The window comes up first, still showing the closed state, and the change follows a beat
+        // later. Doing both at once left the first opening blank: the window laid itself out with
+        // the old value and missed the new one.
+        beforeOpen()
+        DispatchQueue.main.async { withAnimation(self.motion ?? Self.openSpring) { self.album = true } }
+    }
+    func close() {
+        guard album else { return }
+        withAnimation(motion ?? Self.openSpring) { album = false; showOutputs = false; lyrics = false }
+    }
+    func toggleLyrics() {
+        withAnimation(motion ?? Self.lyricsSpring) { lyrics.toggle() }
+        loadLyrics()
+    }
+    /// Lyrics are only looked up while they're open.
+    func loadLyrics() {
+        let m = MediaModel.lastPlayed
+        guard lyrics, m.duration > 0 else { return }
+        LyricsModel.shared.load(title: m.title, artist: m.artist, album: m.album, duration: m.duration)
+    }
 }
 
 /// Frosted card measured from the reference lock-screen recording (≈1.285 px per pt):
@@ -189,6 +287,8 @@ struct LockCard: View, Animatable {
             HStack(alignment: .center, spacing: 13) {
                 MorphSwap(key: media.trackID, alignment: .center) { ArtworkView(image: media.artwork, corner: 12) }
                     .frame(width: 62, height: 62)
+                    .contentShape(Rectangle())
+                    .onTapGesture { ui.open() }
                 MorphSwap(key: media.trackID) {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(media.title.isEmpty ? "Not Playing" : media.title)

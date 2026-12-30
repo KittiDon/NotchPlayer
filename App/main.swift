@@ -2,7 +2,7 @@ import AppKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let notch = NotchController()
-    lazy var lock = LockScreenController(preview: CommandLine.arguments.contains("--preview-lock"))
+    lazy var lock = LockScreenController(preview: CommandLine.arguments.contains { $0.hasPrefix("--preview-lock") })
     func applicationDidFinishLaunching(_ n: Notification) {
         MediaModel.shared.start()
         notch.start()
